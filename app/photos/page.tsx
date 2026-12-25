@@ -36,18 +36,34 @@ interface BlobItem {
 }
 
 interface ApiResponse {
-  blobs: BlobItem[];
+  blobs?: BlobItem[];
 }
 
 // ---------- 工具函数 ----------
+
+/** Fisher-Yates 洗牌：返回新数组，不修改原数组 */
+const shuffleArray = <T,>(arr: T[]): T[] => {
+  const result = [...arr];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+};
+
+/**
+ * 固定列数策略：
+ * - 容器宽度 < breakpoint（默认 640px）→ 手机 2 列
+ * - 否则 → 桌面 3 列
+ */
 const calcColumns = (
   containerWidth: number,
-  minColumnWidth: number,
-  gap: number
+  mobileColumns: number,
+  desktopColumns: number,
+  breakpoint: number
 ): number => {
-  if (containerWidth <= 0) return 1;
-  const columns = Math.floor((containerWidth + gap) / (minColumnWidth + gap));
-  return Math.max(1, Math.min(columns, 6));
+  if (containerWidth <= 0) return mobileColumns;
+  return containerWidth < breakpoint ? mobileColumns : desktopColumns;
 };
 
 const computeLayout = (
@@ -62,7 +78,13 @@ const computeLayout = (
 
   const totalGapWidth = gap * (columns - 1);
   const columnWidth = (containerWidth - totalGapWidth) / columns;
-  const columnHeights = new Array(columns).fill(0);
+
+  // 容器极窄时保护，避免负宽度
+  if (columnWidth <= 0) {
+    return { positions: [], totalHeight: 0 };
+  }
+
+  const columnHeights = new Array<number>(columns).fill(0);
 
   const positions = photos.map((photo) => {
     const aspectRatio = photo.height / photo.width;
@@ -90,47 +112,59 @@ const computeLayout = (
 interface WaterfallGalleryProps {
   photos: PhotoItem[];
   gap?: number;
-  minColumnWidth?: number;
+  mobileColumns?: number;
+  desktopColumns?: number;
+  breakpoint?: number;
   onImageError?: (src: string) => void;
 }
 
 const WaterfallGallery: React.FC<WaterfallGalleryProps> = ({
   photos,
   gap = 12,
-  minColumnWidth = 260,
+  mobileColumns = 2,
+  desktopColumns = 3,
+  breakpoint = 640,
   onImageError,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [containerWidth, setContainerWidth] = useState(0);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const resizeObserver = new ResizeObserver((entries) => {
-      if (entries[0]) {
-        setContainerWidth(entries[0].contentRect.width);
-      }
+    const resizeObserver = new ResizeObserver(() => {
+      setContainerWidth(container.clientWidth);
     });
 
     resizeObserver.observe(container);
+    // 立即读取一次，避免首帧空白
     setContainerWidth(container.clientWidth);
 
     return () => resizeObserver.disconnect();
   }, []);
 
-  const columns = useMemo(() => {
-    return calcColumns(containerWidth, minColumnWidth, gap);
-  }, [containerWidth, minColumnWidth, gap]);
+  const columns = useMemo(
+    () =>
+      calcColumns(containerWidth, mobileColumns, desktopColumns, breakpoint),
+    [containerWidth, mobileColumns, desktopColumns, breakpoint]
+  );
 
-  const layout = useMemo(() => {
-    return computeLayout(photos, columns, containerWidth, gap);
-  }, [photos, columns, containerWidth, gap]);
+  const layout = useMemo(
+    () => computeLayout(photos, columns, containerWidth, gap),
+    [photos, columns, containerWidth, gap]
+  );
+
+  // 精确计算每张图片的渲染宽度，避免 next/image 按错误尺寸取图
+  const sizes = useMemo(() => {
+    if (containerWidth <= 0 || columns <= 0) return "100vw";
+    const itemWidth = (containerWidth - gap * (columns - 1)) / columns;
+    return `${Math.max(1, Math.ceil(itemWidth))}px`;
+  }, [containerWidth, columns, gap]);
 
   const handleImageError = useCallback(
     (src: string) => {
       onImageError?.(src);
-      console.warn(`图片加载失败: ${src}`);
     },
     [onImageError]
   );
@@ -141,62 +175,94 @@ const WaterfallGallery: React.FC<WaterfallGalleryProps> = ({
       className="relative w-full"
       style={{ minHeight: layout.totalHeight }}
     >
-      {photos.map((photo, idx) => {
-        const pos = layout.positions[idx];
-        if (!pos) return null;
+      {containerWidth > 0 &&
+        photos.map((photo, idx) => {
+          const pos = layout.positions[idx];
+          if (!pos) return null;
 
-        return (
-          <div
-            key={photo.id}
-            className="absolute overflow-hidden rounded-md shadow-md transition-all duration-300 hover:shadow-xl hover:scale-[1.02]"
-            style={{
-              top: pos.top,
-              left: pos.left,
-              width: pos.width,
-              height: pos.height,
-            }}
-          >
-            <div className="relative w-full h-full">
-              <PhotoView src={photo.src}>
-                <Image
-                  src={photo.src}
-                  alt={photo.alt}
-                  fill
-                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-                  className="object-cover cursor-pointer"
-                  loading="eager"
-                  onError={() => handleImageError(photo.src)}
-                />
-              </PhotoView>
+          return (
+            <div
+              key={photo.id}
+              // 用 transition 而非 transition-all：
+              // transition-all 会过渡 top/left/width/height，容器 resize 时卡顿
+              className="absolute overflow-hidden rounded-md shadow-md transition duration-300 hover:shadow-xl hover:scale-[1.02] hover:z-10"
+              style={{
+                top: pos.top,
+                left: pos.left,
+                width: pos.width,
+                height: pos.height,
+              }}
+            >
+              <div className="relative w-full h-full">
+                <PhotoView src={photo.src}>
+                  <Image
+                    src={photo.src}
+                    alt={photo.alt}
+                    fill
+                    sizes={sizes}
+                    className="object-cover cursor-pointer"
+                    loading="lazy"
+                    onError={() => handleImageError(photo.src)}
+                  />
+                </PhotoView>
+              </div>
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
     </div>
   );
 };
 
-// ---------- 获取图片宽高（使用 createElement 避免构造参数问题） ----------
+// ---------- 获取图片宽高 ----------
 const getImageDimensions = (
-  url: string
+  url: string,
+  timeout = 10000
 ): Promise<{ width: number; height: number }> => {
   return new Promise((resolve, reject) => {
-    const img = document.createElement("img"); // 替代 new Image()
+    const img = document.createElement("img");
+    img.decoding = "async";
+
+    const timer = window.setTimeout(() => {
+      img.onload = null;
+      img.onerror = null;
+      img.src = "";
+      reject(new Error(`Image load timeout: ${url}`));
+    }, timeout);
+
     img.onload = () => {
+      window.clearTimeout(timer);
       resolve({ width: img.naturalWidth, height: img.naturalHeight });
     };
-    img.onerror = () => reject(new Error(`Failed to load image: ${url}`));
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      reject(new Error(`Failed to load image: ${url}`));
+    };
     img.src = url;
   });
 };
+
+// ---------- 公共页面头部 ----------
+const PageHeader: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
+  <header className="mb-5">
+    <h1 className="font-bold text-2xl mb-4">Photos</h1>
+    {children}
+  </header>
+);
 
 // ---------- 主页面组件 ----------
 export default function WaterfallPage() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
+
+  const handleGalleryImageError = useCallback((src: string) => {
+    console.warn(`Failed: ${src}`);
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     const fetchData = async () => {
       try {
         setLoading(true);
@@ -206,17 +272,21 @@ export default function WaterfallPage() {
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
+
         const data = (await response.json()) as ApiResponse;
-        const blobs = data.blobs || [];
+        const rawBlobs = data?.blobs;
+        const blobs: BlobItem[] = Array.isArray(rawBlobs) ? rawBlobs : [];
 
         if (blobs.length === 0) {
-          setPhotos([]);
-          setLoading(false);
+          if (!cancelled) {
+            setPhotos([]);
+            setLoading(false);
+          }
           return;
         }
 
         const photoItems = await Promise.all(
-          blobs.map(async (blob: BlobItem, idx: number) => {
+          blobs.map(async (blob, idx) => {
             const { url } = blob;
             try {
               const { width, height } = await getImageDimensions(url);
@@ -229,7 +299,6 @@ export default function WaterfallPage() {
               };
             } catch (err) {
               console.error(`Failed to get dimensions for ${url}:`, err);
-              // 降级默认尺寸 400x300
               return {
                 id: idx,
                 src: url,
@@ -241,23 +310,34 @@ export default function WaterfallPage() {
           })
         );
 
-        setPhotos(photoItems);
+        if (!cancelled) {
+          setPhotos(shuffleArray(photoItems));
+        }
       } catch (err) {
-        console.error("Failed to load photos:", err);
-        setError(err instanceof Error ? err.message : "Unknown error");
+        if (!cancelled) {
+          console.error("Failed to load photos:", err);
+          setError(err instanceof Error ? err.message : "Unknown error");
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     };
 
     fetchData();
-  }, []);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [retryKey]);
 
   if (loading) {
     return (
       <main>
-        <h1 className="font-bold text-2xl mb-4">Photos</h1>
-        <p className="mb-5 text-sm text-[#8a8a8a]">Loading moments...</p>
+        <PageHeader>
+          <p className="text-sm text-[#8a8a8a]">Loading moments...</p>
+        </PageHeader>
         <div className="flex justify-center py-20">
           <div className="animate-pulse text-gray-500">
             ✨ Loading gallery ✨
@@ -270,10 +350,18 @@ export default function WaterfallPage() {
   if (error) {
     return (
       <main>
-        <h1 className="font-bold text-2xl mb-4">Photos</h1>
-        <p className="mb-5 text-sm text-red-500">
-          Failed to load gallery: {error}
-        </p>
+        <PageHeader>
+          <p className="text-sm text-red-500">
+            Failed to load gallery: {error}
+          </p>
+        </PageHeader>
+        <button
+          type="button"
+          onClick={() => setRetryKey((k) => k + 1)}
+          className="px-4 py-2 text-sm rounded-md bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 transition"
+        >
+          Retry
+        </button>
       </main>
     );
   }
@@ -281,26 +369,30 @@ export default function WaterfallPage() {
   if (photos.length === 0) {
     return (
       <main>
-        <h1 className="font-bold text-2xl mb-4">Photos</h1>
-        <p className="mb-5 text-sm text-[#8a8a8a]">No photos found.</p>
+        <PageHeader>
+          <p className="text-sm text-[#8a8a8a]">No photos found.</p>
+        </PageHeader>
       </main>
     );
   }
 
   return (
     <main>
-      <h1 className="font-bold text-2xl mb-4">Photos</h1>
-      <p className="mb-5 text-sm text-[#8a8a8a]">
-        A collection of moments captured through the lens. <br />
-        Beauty, as I see it.
-      </p>
+      <PageHeader>
+        <p className="text-sm text-[#8a8a8a]">
+          A collection of moments captured through the lens. <br />
+          Beauty, as I see it.
+        </p>
+      </PageHeader>
 
       <div className="bg-white/50 dark:bg-gray-800/30 rounded-md backdrop-blur-sm">
         <WaterfallGallery
           photos={photos}
           gap={12}
-          minColumnWidth={260}
-          onImageError={(src) => console.warn(`Failed: ${src}`)}
+          mobileColumns={2}
+          desktopColumns={3}
+          breakpoint={640}
+          onImageError={handleGalleryImageError}
         />
       </div>
     </main>
