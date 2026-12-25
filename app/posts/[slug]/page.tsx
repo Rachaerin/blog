@@ -4,6 +4,10 @@ import { PostOverview } from "@/lib/types";
 import { allPosts } from "content-collections";
 import { notFound } from "next/navigation";
 
+interface Props {
+  params: Promise<{ slug: string }>;
+}
+
 export default function Page({
   params,
 }: {
