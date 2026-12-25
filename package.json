@@ -8,6 +8,9 @@
     "start": "next start",
     "lint": "eslint"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "dependencies": {
     "@vercel/blob": "^3.0.1",
     "clsx": "^2.1.1",
